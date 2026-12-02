@@ -93,19 +93,47 @@ function dentroDaJanela(inicio: string, fim: string): boolean {
   return ini < fi ? atual >= ini && atual < fi : atual >= ini || atual < fi;
 }
 
-function contarEnviosHoje(): number {
+/**
+ * Remetente de um envio: cada numero de WhatsApp (instancia do Baileys) tem o seu proprio limite
+ * diario e intervalo. Conexoes (Telegram, Evolution, webhook) dividem o remetente "geral".
+ */
+export const REMETENTE_GERAL = "geral";
+export function remetenteWhatsapp(instancia?: string | null): string {
+  // Sem instancia, o servico do WhatsApp manda pela "principal" (servicos/whatsapp: resolverInstanciaParaEnvio).
+  return `wa:${(instancia || "").trim() || "principal"}`;
+}
+
+let colunaRemetentePronta = false;
+/** Garante a coluna envios.remetente (bancos antigos nao tem). Linhas antigas ganham um remetente aproximado. */
+function garantirColunaRemetente() {
+  if (colunaRemetentePronta) return;
+  const db = getDb();
+  const colunas = db.prepare("PRAGMA table_info(envios)").all() as Array<{ name: string }>;
+  if (!colunas.some((c) => c.name === "remetente")) {
+    db.exec("ALTER TABLE envios ADD COLUMN remetente TEXT NOT NULL DEFAULT ''");
+    db.prepare("UPDATE envios SET remetente = ? WHERE canal = 'whatsapp_baileys'").run(remetenteWhatsapp());
+    db.prepare("UPDATE envios SET remetente = ? WHERE remetente = ''").run(REMETENTE_GERAL);
+  }
+  colunaRemetentePronta = true;
+}
+
+function contarEnviosHoje(remetente: string): number {
+  garantirColunaRemetente();
   const row = getDb()
-    .prepare("SELECT COUNT(*) as total FROM envios WHERE status IN ('enviado', 'simulado') AND criado_em >= ?")
-    .get(inicioDoDiaISO()) as { total: number };
+    .prepare(
+      "SELECT COUNT(*) as total FROM envios WHERE status IN ('enviado', 'simulado') AND criado_em >= ? AND remetente = ?"
+    )
+    .get(inicioDoDiaISO(), remetente) as { total: number };
   return row.total;
 }
 
-/** Segundos que ainda faltam para respeitar o intervalo minimo entre envios (0 = pode enviar). */
-function segundosParaProximoEnvio(intervaloSeg: number): number {
+/** Segundos que ainda faltam para respeitar o intervalo minimo entre envios do mesmo remetente (0 = pode enviar). */
+function segundosParaProximoEnvio(intervaloSeg: number, remetente: string): number {
   if (!(intervaloSeg > 0)) return 0;
+  garantirColunaRemetente();
   const row = getDb()
-    .prepare("SELECT MAX(criado_em) as ultimo FROM envios WHERE status IN ('enviado', 'simulado')")
-    .get() as { ultimo: string | null };
+    .prepare("SELECT MAX(criado_em) as ultimo FROM envios WHERE status IN ('enviado', 'simulado') AND remetente = ?")
+    .get(remetente) as { ultimo: string | null };
   const ultimo = row?.ultimo ? Date.parse(row.ultimo) : 0;
   if (!ultimo) return 0;
   const falta = intervaloSeg * 1000 - (Date.now() - ultimo);
@@ -274,8 +302,9 @@ export async function dispararOferta(
   }
 
   // Travas de seguranca (anti-ban). Valem no modo teste tambem, senao a simulacao nao mostra o ritmo real.
+  garantirColunaRemetente();
   if (!ignorarTravas) {
-    const bloqueio = checarTravas(oferta.id, mensagem);
+    const bloqueio = checarTravas(oferta.id, mensagem, REMETENTE_GERAL);
     if (bloqueio) return bloqueio;
   }
   const conexoes = db
@@ -300,7 +329,7 @@ export async function dispararOferta(
       : "Nenhuma conexao ativa vinculada a esta marca.";
 
     db.prepare(
-      "INSERT INTO envios (id, oferta_id, conexao_id, canal, destino, status, detalhe, mensagem, criado_em) VALUES (?, ?, ?, ?, ?, 'simulado', ?, ?, ?)"
+      "INSERT INTO envios (id, oferta_id, conexao_id, canal, destino, status, detalhe, mensagem, criado_em, remetente) VALUES (?, ?, ?, ?, ?, 'simulado', ?, ?, ?, ?)"
     ).run(
       gerarId("env"),
       oferta.id,
@@ -309,7 +338,8 @@ export async function dispararOferta(
       destino,
       detalhe,
       mensagem,
-      new Date().toISOString()
+      new Date().toISOString(),
+      REMETENTE_GERAL
     );
 
     db.prepare("UPDATE ofertas SET status = 'enviada', enviada_em = ? WHERE id = ?").run(
@@ -332,7 +362,7 @@ export async function dispararOferta(
   for (const cnx of conexoes) {
     const r = await enviarParaConexao(cnx, mensagem, oferta.imagem_url);
     db.prepare(
-      "INSERT INTO envios (id, oferta_id, conexao_id, canal, destino, status, detalhe, mensagem, criado_em) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      "INSERT INTO envios (id, oferta_id, conexao_id, canal, destino, status, detalhe, mensagem, criado_em, remetente) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     ).run(
       gerarId("env"),
       oferta.id,
@@ -342,7 +372,8 @@ export async function dispararOferta(
       r.ok ? "enviado" : "erro",
       r.detalhe,
       mensagem,
-      new Date().toISOString()
+      new Date().toISOString(),
+      REMETENTE_GERAL
     );
     if (r.ok) sucessos++;
     ultimoDetalhe = r.detalhe;
@@ -367,29 +398,34 @@ export async function dispararOferta(
   };
 }
 
-/** Trava anti-ban (limite diario + janela de horario + intervalo entre envios). Devolve o bloqueio ou null. */
-export function checarTravas(ofertaId: string, mensagem: string): ResultadoDisparo | null {
+/**
+ * Trava anti-ban (limite diario + janela de horario + intervalo entre envios), contada por remetente:
+ * cada numero de WhatsApp tem o seu limite e o seu intervalo. Devolve o bloqueio ou null.
+ */
+export function checarTravas(ofertaId: string, mensagem: string, remetente: string): ResultadoDisparo | null {
+  garantirColunaRemetente();
   const db = getDb();
   const cfg = getConfigOperacao();
+  const quem = remetente === REMETENTE_GERAL ? "" : ` neste numero (${remetente.replace(/^wa:/, "")})`;
   const bloquear = (destino: string, detalhe: string): ResultadoDisparo => {
     db.prepare(
-      "INSERT INTO envios (id, oferta_id, conexao_id, canal, destino, status, detalhe, mensagem, criado_em) VALUES (?, ?, NULL, 'sistema', ?, 'bloqueado', ?, ?, ?)"
-    ).run(gerarId("env"), ofertaId, destino, detalhe, mensagem, new Date().toISOString());
+      "INSERT INTO envios (id, oferta_id, conexao_id, canal, destino, status, detalhe, mensagem, criado_em, remetente) VALUES (?, ?, NULL, 'sistema', ?, 'bloqueado', ?, ?, ?, ?)"
+    ).run(gerarId("env"), ofertaId, destino, detalhe, mensagem, new Date().toISOString(), remetente);
     return { ok: false, status: "bloqueado", detalhe, mensagem, enviosCriados: 1 };
   };
-  if (contarEnviosHoje() >= cfg.limite_diario) {
-    return bloquear("limite", `Limite diario de ${cfg.limite_diario} envios atingido.`);
+  if (contarEnviosHoje(remetente) >= cfg.limite_diario) {
+    return bloquear("limite", `Limite diario de ${cfg.limite_diario} envios atingido${quem}.`);
   }
   if (!dentroDaJanela(cfg.horario_inicio, cfg.horario_fim)) {
     return bloquear("horario", `Fora da janela de envio (${cfg.horario_inicio}–${cfg.horario_fim}).`);
   }
-  const falta = segundosParaProximoEnvio(cfg.intervalo_segundos);
+  const falta = segundosParaProximoEnvio(cfg.intervalo_segundos, remetente);
   if (falta > 0) {
     // Nao grava no historico: o relogio tenta de novo sozinho e isso encheria o log.
     return {
       ok: false,
       status: "bloqueado",
-      detalhe: `Intervalo de ${cfg.intervalo_segundos}s entre envios: faltam ${falta}s.`,
+      detalhe: `Intervalo de ${cfg.intervalo_segundos}s entre envios${quem}: faltam ${falta}s.`,
       mensagem,
       enviosCriados: 0,
     };
@@ -435,17 +471,20 @@ export async function dispararOfertaEmGrupos(
     return { ...base, ok: false, status: "erro", detalhe: bloqueioLink, enviados: 0, resultados: [] };
   }
 
+  // Limite e intervalo contam por numero de WhatsApp (instancia), nao para o sistema todo.
+  garantirColunaRemetente();
+  const remetente = remetenteWhatsapp(opcoes.instancia);
   if (!opcoes.ignorarTravas) {
-    const bloqueio = checarTravas(oferta.id, mensagem);
+    const bloqueio = checarTravas(oferta.id, mensagem, remetente);
     if (bloqueio) return { ...base, ok: false, status: "bloqueado", detalhe: bloqueio.detalhe, enviados: 0, resultados: [] };
   }
 
   const agora = Date.now();
   const resultados: ResultadoDisparoGrupos["resultados"] = [];
-  // Com as travas ligadas, um disparo pra varios grupos nao passa do limite do dia.
+  // Com as travas ligadas, um disparo pra varios grupos nao passa do limite do dia deste numero.
   const vagas = opcoes.ignorarTravas
     ? destinos.length
-    : Math.max(0, getConfigOperacao().limite_diario - contarEnviosHoje());
+    : Math.max(0, getConfigOperacao().limite_diario - contarEnviosHoje(remetente));
   let usados = 0;
   const modoTeste = getConfigOperacao().modo_teste;
   for (const destino of destinos) {
@@ -455,7 +494,7 @@ export async function dispararOfertaEmGrupos(
     }
     // Com as travas ligadas, o intervalo entre envios vale entre um grupo e outro tambem
     if (!opcoes.ignorarTravas && usados > 0) {
-      const falta = segundosParaProximoEnvio(getConfigOperacao().intervalo_segundos);
+      const falta = segundosParaProximoEnvio(getConfigOperacao().intervalo_segundos, remetente);
       if (falta > 0) {
         resultados.push({ destino, ok: false, erro: `Intervalo entre envios: tente esse grupo daqui a ${falta}s.` });
         continue;
@@ -464,8 +503,8 @@ export async function dispararOfertaEmGrupos(
     // Modo teste: registra como simulado e nao manda nada pro WhatsApp (vale pro clique manual tambem)
     if (modoTeste) {
       db.prepare(
-        "INSERT INTO envios (id, oferta_id, conexao_id, canal, destino, status, detalhe, mensagem, criado_em) VALUES (?, ?, NULL, 'whatsapp_baileys', ?, 'simulado', ?, ?, ?)"
-      ).run(gerarId("env"), oferta.id, destino, MSG_MODO_TESTE, mensagem, new Date().toISOString());
+        "INSERT INTO envios (id, oferta_id, conexao_id, canal, destino, status, detalhe, mensagem, criado_em, remetente) VALUES (?, ?, NULL, 'whatsapp_baileys', ?, 'simulado', ?, ?, ?, ?)"
+      ).run(gerarId("env"), oferta.id, destino, MSG_MODO_TESTE, mensagem, new Date().toISOString(), remetente);
       usados++;
       resultados.push({ destino, ok: true });
       continue;
@@ -492,7 +531,7 @@ export async function dispararOfertaEmGrupos(
       if (ok) usados++;
       resultados.push({ destino, ok, erro: d.erro });
       db.prepare(
-        "INSERT INTO envios (id, oferta_id, conexao_id, canal, destino, status, detalhe, mensagem, criado_em) VALUES (?, ?, NULL, 'whatsapp_baileys', ?, ?, ?, ?, ?)"
+        "INSERT INTO envios (id, oferta_id, conexao_id, canal, destino, status, detalhe, mensagem, criado_em, remetente) VALUES (?, ?, NULL, 'whatsapp_baileys', ?, ?, ?, ?, ?, ?)"
       ).run(
         gerarId("env"),
         oferta.id,
@@ -500,7 +539,8 @@ export async function dispararOfertaEmGrupos(
         ok ? "enviado" : "erro",
         ok ? "Enviado direto para grupo via WhatsApp QR." : d.erro || "Falha no envio.",
         mensagem,
-        new Date().toISOString()
+        new Date().toISOString(),
+        remetente
       );
     } catch (e) {
       enviosGrupoRecentes.delete(chave);

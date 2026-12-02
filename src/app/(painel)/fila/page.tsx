@@ -733,7 +733,7 @@ export default function FilaPage() {
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="mb-1 block text-xs font-semibold text-tinta-2">Limite diario</label>
+                <label className="mb-1 block text-xs font-semibold text-tinta-2">Limite diario por numero</label>
                 <input
                   type="number"
                   value={config.limite_diario}
@@ -742,7 +742,7 @@ export default function FilaPage() {
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-semibold text-tinta-2">Intervalo (seg)</label>
+                <label className="mb-1 block text-xs font-semibold text-tinta-2">Intervalo por numero (seg)</label>
                 <input
                   type="number"
                   value={config.intervalo_segundos}
