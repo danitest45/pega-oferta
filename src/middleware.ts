@@ -16,6 +16,8 @@ export const config = {
 const ROTAS_PUBLICAS: Array<{ metodos: string[]; rota: RegExp }> = [
   { metodos: ["GET", "POST"], rota: /^\/api\/auth\/?$/ },
   { metodos: ["POST"], rota: /^\/api\/cupons\/[^/]+\/reportar\/?$/ },
+  // API publica do app (so leitura de ofertas publicadas, cupons e nichos)
+  { metodos: ["GET", "HEAD", "OPTIONS"], rota: /^\/api\/publico\/(ofertas(\/[^/]+)?|cupons|nichos)\/?$/ },
 ];
 
 const METODOS_SEGUROS = new Set(["GET", "HEAD", "OPTIONS"]);
