@@ -6,8 +6,15 @@ import { getDbV3, type Cupom } from "@/lib/db-v3";
 import { NOMES_LOJAS, type LojaDetectada } from "@/lib/afiliado";
 import { classificarNichos } from "@/lib/nichos";
 
-/** Status que contam como "publicada": aprovada (vai para app/grupos) ou ja enviada. */
-export const STATUS_PUBLICOS = ["aprovada", "enviada"] as const;
+/**
+ * Status que contam como "publicada": aprovada (vai para app/grupos) ou ja enviada.
+ * Com PEGA_PUBLICO_INCLUIR_NOVAS=1 o app tambem mostra as novas (coletadas, ainda sem revisao),
+ * para quem quer o app alimentado sozinho. Descartadas e expiradas nunca aparecem.
+ */
+export const STATUS_PUBLICOS: readonly string[] =
+  process.env.PEGA_PUBLICO_INCLUIR_NOVAS === "1"
+    ? ["nova", "aprovada", "enviada"]
+    : ["aprovada", "enviada"];
 export const DIAS_HISTORICO = 90;
 
 export interface PontoPreco {
