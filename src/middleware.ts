@@ -22,6 +22,9 @@ const ROTAS_PUBLICAS: Array<{ metodos: string[]; rota: RegExp }> = [
 
 const METODOS_SEGUROS = new Set(["GET", "HEAD", "OPTIONS"]);
 
+const ROTA_ALERTAS = /^\/api\/publico\/alertas(\/[A-Za-z0-9_]+)?\/?$/;
+const METODOS_ALERTAS = new Set(["GET", "POST", "DELETE", "OPTIONS"]);
+
 function hostname(valor: string): string {
   const v = valor.trim().toLowerCase();
   if (!v) return "";
@@ -69,6 +72,10 @@ export function middleware(req: NextRequest) {
   if (pathname.startsWith("/api/v1/") && validarTokenApi(tokenDoPedido(req.headers))) {
     return NextResponse.next();
   }
+
+  // 3b. Alertas do app: identificados pelo token do aparelho no cabecalho, sem cookie. Vem do app
+  //     (outra origem), entao passa antes da checagem de origem, que so protege o cookie do painel.
+  if (ROTA_ALERTAS.test(pathname) && METODOS_ALERTAS.has(metodo)) return NextResponse.next();
 
   // 4. Daqui pra baixo vale o cookie do navegador: bloqueia pedidos vindos de outros sites
   if (!METODOS_SEGUROS.has(metodo)) {

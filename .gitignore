@@ -18,3 +18,7 @@ servicos/whatsapp/.espelho.json
 
 servicos/whatsapp/.instancias.json
 servicos/whatsapp/.sessao-*/
+
+# conta de servico do Firebase (push dos alertas): fica so na maquina do motor
+dados/firebase*.json
+*firebase-adminsdk*.json

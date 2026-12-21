@@ -1,6 +1,7 @@
 import { tickPilotoAutomatico } from "./lib/automacao";
 import { getDbGrupos, rodadaDeEnvios } from "./lib/grupos";
 import { religarLinksSemLoja } from "./lib/religar-links";
+import { rodadaDeAlertas } from "./lib/alertas";
 
 // Prepara grupos/nichos e liga as fontes por nicho na primeira vez
 try {
@@ -13,6 +14,7 @@ const g = globalThis as typeof globalThis & {
   __pilotoTimer?: ReturnType<typeof setInterval>;
   __enviosTimer?: ReturnType<typeof setInterval>;
   __linksTimer?: ReturnType<typeof setInterval>;
+  __alertasTimer?: ReturnType<typeof setInterval>;
 };
 
 // Busca de ofertas: no ritmo que a pessoa configurou
@@ -37,5 +39,12 @@ if (!g.__enviosTimer) {
 if (!g.__linksTimer) {
   g.__linksTimer = setInterval(() => {
     religarLinksSemLoja().catch(() => {});
+  }, 60_000);
+}
+
+// Alertas do app: ofertas novas que batem com o que as pessoas pediram viram push (FCM)
+if (!g.__alertasTimer) {
+  g.__alertasTimer = setInterval(() => {
+    rodadaDeAlertas().catch((e) => console.log(`[alertas] erro: ${e instanceof Error ? e.message : e}`));
   }, 60_000);
 }
