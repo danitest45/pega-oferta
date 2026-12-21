@@ -10,8 +10,8 @@
 // - token que a FCM diz que morreu (UNREGISTERED) e apagado com os alertas dele.
 //
 // A conta de servico do Firebase fica so na maquina do motor, fora do git:
-// PEGA_FCM_CONTA=/caminho/conta.json (padrao: dados/firebase-conta.json). Sem ela, os alertas
-// sao gravados normalmente, mas nenhum push sai.
+// PEGA_FCM_CONTA ou GOOGLE_APPLICATION_CREDENTIALS=/caminho/conta.json (padrao: dados/firebase-conta.json).
+// Sem ela, os alertas sao gravados normalmente, mas nenhum push sai.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -216,7 +216,8 @@ let avisouSemConta = false;
 function lerConta(): ContaServico | null {
   if (conta !== undefined) return conta;
   const dir = process.env.PEGA_DADOS_DIR || path.join(process.cwd(), "dados");
-  const arquivo = process.env.PEGA_FCM_CONTA || path.join(dir, "firebase-conta.json");
+  const arquivo =
+    process.env.PEGA_FCM_CONTA || process.env.GOOGLE_APPLICATION_CREDENTIALS || path.join(dir, "firebase-conta.json");
   try {
     const json = JSON.parse(fs.readFileSync(arquivo, "utf8"));
     conta = json.project_id && json.client_email && json.private_key ? json : null;
@@ -317,7 +318,7 @@ export async function rodadaDeAlertas(agora = new Date()): Promise<{ enviados: n
     const db = getDbAlertas();
     if (!lerConta()) {
       if (!avisouSemConta) {
-        console.log("[alertas] sem conta de servico do Firebase (dados/firebase-conta.json): pushes desligados");
+        console.log("[alertas] sem conta de servico do Firebase (PEGA_FCM_CONTA, GOOGLE_APPLICATION_CREDENTIALS ou dados/firebase-conta.json): pushes desligados");
         avisouSemConta = true;
       }
       return { enviados: 0, mortos: 0 };
